@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Train the initial pretrained-CNN encoder + bilinear decoder depth baseline.
+"""Train a pretrained-CNN encoder with multi-scale skip-connected depth decoder.
 
 Example:
 python trainer.py --dataset-root spine_dataset --encoder densenet121 --epochs 100
@@ -78,7 +78,7 @@ def save_examples(model, loader, device, output: Path, epoch: int) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--dataset-root", type=Path, default=Path("spine_dataset")); parser.add_argument("--output-dir", type=Path, default=Path("depth_training_output"))
+    parser.add_argument("--dataset-root", type=Path, default=Path("spine_dataset")); parser.add_argument("--output-dir", type=Path, default=Path("depth_training_skip_output"))
     parser.add_argument("--encoder", choices=("densenet121", "resnet50", "efficientnet_b0"), default="densenet121")
     parser.add_argument("--epochs", type=int, default=100); parser.add_argument("--batch-size", type=int, default=4); parser.add_argument("--image-size", type=int, default=352)
     parser.add_argument("--learning-rate", type=float, default=1e-4); parser.add_argument("--depth-scale", type=float, default=.001)
@@ -105,7 +105,7 @@ def main() -> None:
     model = DepthModel(args.encoder, not args.no_pretrained, args.max_depth_m, args.encoder_checkpoint).to(device)
     criterion = DepthCompositeLoss(args.lambda_depth, args.max_depth_m); optimizer = AdamW(model.parameters(), lr=args.learning_rate, weight_decay=1e-4)
     scheduler = ReduceLROnPlateau(optimizer, mode="min", factor=.5, patience=10); history, best = [], float("inf")
-    (args.output_dir / "config.json").write_text(json.dumps({**vars(args), "device": str(device), "train_samples": len(train_set), "validation_samples": len(val_set)}, indent=2, default=str))
+    (args.output_dir / "config.json").write_text(json.dumps({**vars(args), "device": str(device), "train_samples": len(train_set), "validation_samples": len(val_set), "architecture": "multiscale_skip_bilinear_decoder_v2"}, indent=2, default=str))
     print(f"Training {args.encoder} on {device}: {len(train_set)} train / {len(val_set)} validation; max depth {args.max_depth_m:.4f} m")
     for epoch in range(1, args.epochs + 1):
         train = run_epoch(model, train_loader, criterion, optimizer, device); validation = run_epoch(model, val_loader, criterion, None, device); scheduler.step(validation["total"])
