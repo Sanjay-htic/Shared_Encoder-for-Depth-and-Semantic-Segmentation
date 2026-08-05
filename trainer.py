@@ -1,9 +1,3 @@
-#!/usr/bin/env python3
-"""Train a pretrained-CNN encoder with multi-scale skip-connected depth decoder.
-
-Example:
-python trainer.py --dataset-root spine_dataset --encoder densenet121 --epochs 100
-"""
 from __future__ import annotations
 
 import argparse
@@ -44,7 +38,7 @@ def depth_metrics(prediction: torch.Tensor, target: torch.Tensor, valid: torch.T
 
 def run_epoch(model, loader, criterion, optimizer, device) -> Dict[str, float]:
     training = optimizer is not None; model.train(training)
-    totals, count = {key: 0. for key in ("total", "l1", "gradient", "ssim", "mae_m", "rmse_m", "abs_rel")}, 0
+    totals, count = {key: 0. for key in ("total", "l1", "gradient", "ssim", "edge", "mae_m", "rmse_m", "abs_rel")}, 0
     context = torch.enable_grad() if training else torch.no_grad()
     with context:
         for batch in loader:
@@ -54,7 +48,7 @@ def run_epoch(model, loader, criterion, optimizer, device) -> Dict[str, float]:
             if training: loss.backward(); torch.nn.utils.clip_grad_norm_(model.parameters(), 1.); optimizer.step()
             metrics = depth_metrics(prediction.detach(), target, valid)
             batch_size = image.shape[0]; count += batch_size
-            for key in ("total", "l1", "gradient", "ssim"): totals[key] += values[key].item() * batch_size
+            for key in ("total", "l1", "gradient", "ssim", "edge"): totals[key] += values[key].item() * batch_size
             for key, value in metrics.items(): totals[key] += value * batch_size
     return {key: value / count for key, value in totals.items()}
 
@@ -79,12 +73,13 @@ def save_examples(model, loader, device, output: Path, epoch: int) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--dataset-root", type=Path, default=Path("spine_dataset")); parser.add_argument("--output-dir", type=Path, default=Path("depth_training_skip_output"))
-    parser.add_argument("--encoder", choices=("densenet121", "resnet50", "efficientnet_b0"), default="densenet121")
+    parser.add_argument("--encoder", choices=("densenet121", "densenet169","resnet50", "efficientnet_b0"), default="densenet121")
     parser.add_argument("--epochs", type=int, default=100); parser.add_argument("--batch-size", type=int, default=4); parser.add_argument("--image-size", type=int, default=352)
     parser.add_argument("--learning-rate", type=float, default=1e-4); parser.add_argument("--depth-scale", type=float, default=.001)
     parser.add_argument("--max-depth-m", type=float, default=None, help="Default: maximum valid depth in all 81 maps.")
     parser.add_argument("--lambda-depth", type=float, default=.1); parser.add_argument("--seed", type=int, default=42); parser.add_argument("--num-workers", type=int, default=0)
     parser.add_argument("--device", default="auto"); parser.add_argument("--no-pretrained", action="store_true"); parser.add_argument("--encoder-checkpoint", type=Path, help="Optional local encoder state dict (.pt/.pth)."); parser.add_argument("--resplit", action="store_true")
+    parser.add_argument("--lambda-edge", type=float, default=.1)
     args = parser.parse_args(); args.output_dir.mkdir(parents=True, exist_ok=True)
     random.seed(args.seed); np.random.seed(args.seed); torch.manual_seed(args.seed)
     if torch.cuda.is_available(): torch.cuda.manual_seed_all(args.seed)
@@ -103,7 +98,8 @@ def main() -> None:
     train_loader = DataLoader(train_set, args.batch_size, shuffle=True, num_workers=args.num_workers, pin_memory=device.type == "cuda")
     val_loader = DataLoader(val_set, args.batch_size, shuffle=False, num_workers=args.num_workers, pin_memory=device.type == "cuda")
     model = DepthModel(args.encoder, not args.no_pretrained, args.max_depth_m, args.encoder_checkpoint).to(device)
-    criterion = DepthCompositeLoss(args.lambda_depth, args.max_depth_m); optimizer = AdamW(model.parameters(), lr=args.learning_rate, weight_decay=1e-4)
+    criterion = DepthCompositeLoss(args.lambda_depth, args.lambda_edge, args.max_depth_m).to(device)
+    optimizer = AdamW(model.parameters(), lr=args.learning_rate, weight_decay=1e-4)
     scheduler = ReduceLROnPlateau(optimizer, mode="min", factor=.5, patience=10); history, best = [], float("inf")
     (args.output_dir / "config.json").write_text(json.dumps({**vars(args), "device": str(device), "train_samples": len(train_set), "validation_samples": len(val_set), "architecture": "multiscale_skip_bilinear_decoder_v2"}, indent=2, default=str))
     print(f"Training {args.encoder} on {device}: {len(train_set)} train / {len(val_set)} validation; max depth {args.max_depth_m:.4f} m")

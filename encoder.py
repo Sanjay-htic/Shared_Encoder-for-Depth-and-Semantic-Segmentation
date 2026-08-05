@@ -13,8 +13,8 @@ from typing import Optional, Tuple
 import torch
 import torch.nn.functional as F
 from torch import nn
-from torchvision.models import (DenseNet121_Weights, EfficientNet_B0_Weights, ResNet50_Weights,
-                                densenet121, efficientnet_b0, resnet50)
+from torchvision.models import (DenseNet121_Weights, DenseNet169_Weights, EfficientNet_B0_Weights, ResNet50_Weights,
+                                densenet121, densenet169, efficientnet_b0, resnet50)
 
 
 class FeatureEncoder(nn.Module):
@@ -26,6 +26,10 @@ class FeatureEncoder(nn.Module):
             network = densenet121(weights=DenseNet121_Weights.IMAGENET1K_V1 if pretrained else None)
             self.features = network.features
             self.feature_channels = (64, 256, 512, 1024, 1024)
+        elif name == "densenet169":
+            network = densenet169(weights=DenseNet169_Weights.IMAGENET1K_V1 if pretrained else None)
+            self.features = network.features
+            self.feature_channels = (64, 256, 512, 1280, 1664)
         elif name == "resnet50":
             network = resnet50(weights=ResNet50_Weights.IMAGENET1K_V2 if pretrained else None)
             self.conv1, self.bn1, self.relu, self.maxpool = network.conv1, network.bn1, network.relu, network.maxpool
@@ -36,7 +40,7 @@ class FeatureEncoder(nn.Module):
             self.features = network.features
             self.feature_channels = (32, 24, 40, 112, 1280)
         else:
-            raise ValueError("encoder must be one of: densenet121, resnet50, efficientnet_b0")
+            raise ValueError("encoder must be one of: densenet121, densenet169, resnet50, efficientnet_b0")
         if checkpoint:
             payload = torch.load(checkpoint, map_location="cpu", weights_only=False)
             state = payload.get("state_dict", payload.get("model_state_dict", payload)) if isinstance(payload, dict) else payload
@@ -81,6 +85,7 @@ class FeatureEncoder(nn.Module):
 
     def forward(self, x: torch.Tensor) -> OrderedDict[str, torch.Tensor]:
         if self.name == "densenet121": return self._densenet_features(x)
+        if self.name == "densenet169": return self._densenet_features(x)
         if self.name == "resnet50": return self._resnet_features(x)
         return self._efficientnet_features(x)
 
