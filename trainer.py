@@ -101,7 +101,7 @@ def main() -> None:
     criterion = DepthCompositeLoss(args.lambda_depth, args.lambda_edge, args.max_depth_m).to(device)
     optimizer = AdamW(model.parameters(), lr=args.learning_rate, weight_decay=1e-4)
     scheduler = ReduceLROnPlateau(optimizer, mode="min", factor=.5, patience=10); history, best = [], float("inf")
-    (args.output_dir / "config.json").write_text(json.dumps({**vars(args), "device": str(device), "train_samples": len(train_set), "validation_samples": len(val_set), "architecture": "multiscale_skip_bilinear_decoder_v2"}, indent=2, default=str))
+    (args.output_dir / "config.json").write_text(json.dumps({**vars(args), "device": str(device), "train_samples": len(train_set), "validation_samples": len(val_set), "architecture": "aspp_skip_connections_bilinear_decoder_v4"}, indent=2, default=str))
     print(f"Training {args.encoder} on {device}: {len(train_set)} train / {len(val_set)} validation; max depth {args.max_depth_m:.4f} m")
     for epoch in range(1, args.epochs + 1):
         train = run_epoch(model, train_loader, criterion, optimizer, device); validation = run_epoch(model, val_loader, criterion, None, device); scheduler.step(validation["total"])
