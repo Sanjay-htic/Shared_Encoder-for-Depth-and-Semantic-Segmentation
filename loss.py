@@ -12,6 +12,35 @@ def masked_mean(values: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
     return (values * mask).sum() / mask.sum().clamp_min(1.)
 
 
+def scale_invariant_loss(prediction: torch.Tensor, target: torch.Tensor, valid: torch.Tensor,
+                          lam: float = 0.85, eps: float = 1e-6) -> torch.Tensor:
+    """Eq. (5)/(6): scale-invariant loss in log space, e_i = log(pred_i) - log(target_i)."""
+    mask = valid.to(prediction.dtype)
+    error = (torch.log(prediction.clamp_min(eps)) - torch.log(target.clamp_min(eps))) * mask
+    count = mask.sum().clamp_min(1.)
+    sum_sq, sum_e = error.square().sum(), error.sum()
+    return sum_sq / count - lam / count.square() * sum_e.square()
+
+
+def scale_invariant_gradient_loss(prediction: torch.Tensor, target: torch.Tensor, valid: torch.Tensor,
+                                   spacings: Tuple[int, ...] = (1, 2, 4, 8, 16), eps: float = 1e-6) -> torch.Tensor:
+    """Eq. (7)/(8): multi-scale scale-invariant gradient loss, spacings s in {1,2,4,8,16}."""
+    count = valid.sum().clamp_min(1.).to(prediction.dtype)
+    total = prediction.new_zeros(())
+    for s in spacings:
+        base_p, base_t, base_v = prediction[:, :, :-s, :-s], target[:, :, :-s, :-s], valid[:, :, :-s, :-s]
+        right_p, right_t, right_v = prediction[:, :, s:, :-s], target[:, :, s:, :-s], valid[:, :, s:, :-s]
+        down_p, down_t, down_v = prediction[:, :, :-s, s:], target[:, :, :-s, s:], valid[:, :, :-s, s:]
+        mask = (base_v & right_v & down_v).to(prediction.dtype)
+        gx_pred = (right_p - base_p) / (right_p + base_p).abs().clamp_min(eps)
+        gx_target = (right_t - base_t) / (right_t + base_t).abs().clamp_min(eps)
+        gy_pred = (down_p - base_p) / (down_p + base_p).abs().clamp_min(eps)
+        gy_target = (down_t - base_t) / (down_t + base_t).abs().clamp_min(eps)
+        squared_norm = (gx_pred - gx_target).square() + (gy_pred - gy_target).square()
+        total = total + (squared_norm * mask).sum()
+    return total / count
+
+
 def ssim_map(prediction: torch.Tensor, target: torch.Tensor, data_range: float) -> torch.Tensor:
     """Differentiable 3×3 SSIM map, averaged only at valid pixels by the caller."""
     kernel = 3
@@ -25,7 +54,7 @@ def ssim_map(prediction: torch.Tensor, target: torch.Tensor, data_range: float) 
 
 
 class DepthCompositeLoss(nn.Module):
-    """L = lambda_depth * L1 + lambda_edge * L_gradient + (1 - SSIM) / 2."""
+    """L = lambda_depth * L1 + Ld (scale-invariant, log space) + Ls (scale-invariant gradient) + lambda_edge * L_edge + (1 - SSIM) / 2."""
     def __init__(self, lambda_depth: float = .1, lambda_edge: float = .1, depth_range_m: float = 1.):
         super().__init__(); self.lambda_depth, self.lambda_edge, self.depth_range_m = lambda_depth, lambda_edge, depth_range_m
 
@@ -55,14 +84,15 @@ class DepthCompositeLoss(nn.Module):
     def forward(self, prediction: torch.Tensor, target: torch.Tensor, valid: torch.Tensor) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
         valid = valid.bool()
         depth_l1 = masked_mean((prediction - target).abs(), valid)
-        dx_pred, dx_target = prediction[:, :, :, 1:] - prediction[:, :, :, :-1], target[:, :, :, 1:] - target[:, :, :, :-1]
-        dy_pred, dy_target = prediction[:, :, 1:, :] - prediction[:, :, :-1, :], target[:, :, 1:, :] - target[:, :, :-1, :]
-        valid_x, valid_y = valid[:, :, :, 1:] & valid[:, :, :, :-1], valid[:, :, 1:, :] & valid[:, :, :-1, :]
-        gradient = masked_mean((dx_pred - dx_target).abs(), valid_x) + masked_mean((dy_pred - dy_target).abs(), valid_y)
+        # Equation (5)/(6): scale-invariant loss Ld in log space, lambda = 0.85.
+        scale_invariant = scale_invariant_loss(prediction, target, valid)
+        # Equation (7)/(8): scale-invariant gradient loss Ls, spacings s in {1,2,4,8,16}.
+        scale_invariant_gradient = scale_invariant_gradient_loss(prediction, target, valid)
         # Equation (4): L_SSIM = (1 - SSIM) / 2. Target invalid pixels are masked from reduction.
         ssim_loss = masked_mean((1 - ssim_map(prediction, target, self.depth_range_m)) / 2, valid)
         pred_edges = self.sobel_edges(prediction)
         target_edges = self.sobel_edges(target)
         edge_loss = masked_mean((pred_edges - target_edges).abs(),valid,)
-        total = self.lambda_depth * depth_l1 + gradient + ssim_loss + self.lambda_edge * edge_loss
-        return total, {"total": total.detach(), "l1": depth_l1.detach(), "gradient": gradient.detach(), "ssim": ssim_loss.detach(), "edge": edge_loss.detach()}
+        total = self.lambda_depth * depth_l1 + scale_invariant + scale_invariant_gradient + ssim_loss + self.lambda_edge * edge_loss
+        return total, {"total": total.detach(), "l1": depth_l1.detach(), "scale_invariant": scale_invariant.detach(),
+                       "scale_invariant_gradient": scale_invariant_gradient.detach(), "ssim": ssim_loss.detach(), "edge": edge_loss.detach()}

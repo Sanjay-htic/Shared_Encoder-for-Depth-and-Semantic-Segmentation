@@ -38,7 +38,7 @@ def depth_metrics(prediction: torch.Tensor, target: torch.Tensor, valid: torch.T
 
 def run_epoch(model, loader, criterion, optimizer, device) -> Dict[str, float]:
     training = optimizer is not None; model.train(training)
-    totals, count = {key: 0. for key in ("total", "l1", "gradient", "ssim", "edge", "mae_m", "rmse_m", "abs_rel")}, 0
+    totals, count = {key: 0. for key in ("total", "l1", "scale_invariant", "scale_invariant_gradient", "ssim", "edge", "mae_m", "rmse_m", "abs_rel")}, 0
     context = torch.enable_grad() if training else torch.no_grad()
     with context:
         for batch in loader:
@@ -48,7 +48,7 @@ def run_epoch(model, loader, criterion, optimizer, device) -> Dict[str, float]:
             if training: loss.backward(); torch.nn.utils.clip_grad_norm_(model.parameters(), 1.); optimizer.step()
             metrics = depth_metrics(prediction.detach(), target, valid)
             batch_size = image.shape[0]; count += batch_size
-            for key in ("total", "l1", "gradient", "ssim", "edge"): totals[key] += values[key].item() * batch_size
+            for key in ("total", "l1", "scale_invariant", "scale_invariant_gradient", "ssim", "edge"): totals[key] += values[key].item() * batch_size
             for key, value in metrics.items(): totals[key] += value * batch_size
     return {key: value / count for key, value in totals.items()}
 
