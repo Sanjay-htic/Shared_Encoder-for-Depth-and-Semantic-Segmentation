@@ -28,7 +28,6 @@ class DepthModel(nn.Module):
     def forward(self, image: torch.Tensor) -> torch.Tensor:
         return self.decoder(self.encoder(image), image.shape[-2:])
 
-
 def depth_metrics(prediction: torch.Tensor, target: torch.Tensor, valid: torch.Tensor) -> Dict[str, float]:
     p, t = prediction[valid], target[valid]
     if not p.numel(): return {"mae_m": float("nan"), "rmse_m": float("nan"), "abs_rel": float("nan")}
