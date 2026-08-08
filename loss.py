@@ -1,10 +1,19 @@
 from __future__ import annotations
 
-from typing import Dict, Tuple
+from typing import Dict, Optional, Tuple
 
 import torch
 import torch.nn.functional as F
 from torch import nn
+
+# Default composite: every component on, weights matching the original fixed formula.
+DEFAULT_LOSS_CONFIG: Dict[str, Dict] = {
+    "l1": {"enabled": True, "weight": .1},
+    "scale_invariant": {"enabled": True, "weight": 1.},
+    "scale_invariant_gradient": {"enabled": True, "weight": 1.},
+    "ssim": {"enabled": True, "weight": 1.},
+    "edge": {"enabled": True, "weight": .1},
+}
 
 
 def masked_mean(values: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
@@ -54,9 +63,20 @@ def ssim_map(prediction: torch.Tensor, target: torch.Tensor, data_range: float) 
 
 
 class DepthCompositeLoss(nn.Module):
-    """L = lambda_depth * L1 + Ld (scale-invariant, log space) + Ls (scale-invariant gradient) + lambda_edge * L_edge + (1 - SSIM) / 2."""
-    def __init__(self, lambda_depth: float = .1, lambda_edge: float = .1, depth_range_m: float = 1.):
-        super().__init__(); self.lambda_depth, self.lambda_edge, self.depth_range_m = lambda_depth, lambda_edge, depth_range_m
+    """Weighted sum of independently switchable components:
+    L1, Ld (scale-invariant, log space), Ls (scale-invariant gradient), (1 - SSIM) / 2, and a Sobel edge term.
+
+    `loss_config` (see config.yaml's `loss` section) is a dict keyed by component name, each holding
+    {"enabled": bool, "weight": float}. A disabled component is skipped entirely (no compute, no grad,
+    absent from the returned breakdown) rather than just zero-weighted — flip it off in the config to
+    run e.g. SSIM + scale-invariant + L1 alone.
+    """
+    def __init__(self, loss_config: Optional[Dict[str, Dict]] = None, depth_range_m: float = 1.):
+        super().__init__()
+        self.loss_config = loss_config or DEFAULT_LOSS_CONFIG
+        self.depth_range_m = depth_range_m
+        if not any(cfg.get("enabled", False) for cfg in self.loss_config.values()):
+            raise ValueError("DepthCompositeLoss: at least one loss component must be enabled in the config.")
 
         sobel_x = torch.tensor(
             [[-1., 0., 1.],
@@ -83,16 +103,39 @@ class DepthCompositeLoss(nn.Module):
 
     def forward(self, prediction: torch.Tensor, target: torch.Tensor, valid: torch.Tensor) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
         valid = valid.bool()
-        depth_l1 = masked_mean((prediction - target).abs(), valid)
-        # Equation (5)/(6): scale-invariant loss Ld in log space, lambda = 0.85.
-        scale_invariant = scale_invariant_loss(prediction, target, valid)
-        # Equation (7)/(8): scale-invariant gradient loss Ls, spacings s in {1,2,4,8,16}.
-        scale_invariant_gradient = scale_invariant_gradient_loss(prediction, target, valid)
-        # Equation (4): L_SSIM = (1 - SSIM) / 2. Target invalid pixels are masked from reduction.
-        ssim_loss = masked_mean((1 - ssim_map(prediction, target, self.depth_range_m)) / 2, valid)
-        pred_edges = self.sobel_edges(prediction)
-        target_edges = self.sobel_edges(target)
-        edge_loss = masked_mean((pred_edges - target_edges).abs(),valid,)
-        total = self.lambda_depth * depth_l1 + scale_invariant + scale_invariant_gradient + ssim_loss + self.lambda_edge * edge_loss
-        return total, {"total": total.detach(), "l1": depth_l1.detach(), "scale_invariant": scale_invariant.detach(),
-                       "scale_invariant_gradient": scale_invariant_gradient.detach(), "ssim": ssim_loss.detach(), "edge": edge_loss.detach()}
+        cfg = self.loss_config
+        total = prediction.new_zeros(())
+        breakdown: Dict[str, torch.Tensor] = {}
+
+        if cfg.get("l1", {}).get("enabled"):
+            depth_l1 = masked_mean((prediction - target).abs(), valid)
+            total = total + cfg["l1"]["weight"] * depth_l1
+            breakdown["l1"] = depth_l1.detach()
+
+        if cfg.get("scale_invariant", {}).get("enabled"):
+            # Equation (5)/(6): scale-invariant loss Ld in log space, lambda = 0.85.
+            scale_invariant = scale_invariant_loss(prediction, target, valid)
+            total = total + cfg["scale_invariant"]["weight"] * scale_invariant
+            breakdown["scale_invariant"] = scale_invariant.detach()
+
+        if cfg.get("scale_invariant_gradient", {}).get("enabled"):
+            # Equation (7)/(8): scale-invariant gradient loss Ls, spacings s in {1,2,4,8,16}.
+            scale_invariant_gradient = scale_invariant_gradient_loss(prediction, target, valid)
+            total = total + cfg["scale_invariant_gradient"]["weight"] * scale_invariant_gradient
+            breakdown["scale_invariant_gradient"] = scale_invariant_gradient.detach()
+
+        if cfg.get("ssim", {}).get("enabled"):
+            # Equation (4): L_SSIM = (1 - SSIM) / 2. Target invalid pixels are masked from reduction.
+            ssim_loss = masked_mean((1 - ssim_map(prediction, target, self.depth_range_m)) / 2, valid)
+            total = total + cfg["ssim"]["weight"] * ssim_loss
+            breakdown["ssim"] = ssim_loss.detach()
+
+        if cfg.get("edge", {}).get("enabled"):
+            pred_edges = self.sobel_edges(prediction)
+            target_edges = self.sobel_edges(target)
+            edge_loss = masked_mean((pred_edges - target_edges).abs(), valid)
+            total = total + cfg["edge"]["weight"] * edge_loss
+            breakdown["edge"] = edge_loss.detach()
+
+        breakdown["total"] = total.detach()
+        return total, breakdown
